@@ -1,6 +1,7 @@
 // The editing screen: preview, timeline, side panels and chat, kept in step with the engine. Any
 // change, from here, the editor, the CLI or another window, arrives as a revision event and the whole
 // screen redraws from the latest revision, so there's one truth and nothing to merge.
+import { loadInfo, settingsDialog } from "./settings.ts";
 import { api, ApiError, desktop, listen, type Asset, type ChatEntry, type CommitReply, type HostEvent, type Job, type Mode, type Op, type ProjectView } from "./api.ts";
 import { ChatPanel } from "./chat.ts";
 import { el, icon, timecode, toast, typing } from "./dom.ts";
@@ -114,6 +115,7 @@ export class Editor {
         this.redoButton,
         el("span", { class: "spacer" }),
         this.status,
+        el("button", { class: "ghost icon-only", title: "Settings", "aria-label": "Settings", onclick: () => void loadInfo().then((i) => settingsDialog(i, () => {})) }, icon("gear")),
         el("button", { class: "primary", onclick: () => void this.export() }, icon("film"), "Export"),
       ),
       el("aside", { class: "side" }, el("div", { class: "tabs", role: "tablist" }, ...Object.values(this.tabs)), this.side),

@@ -105,6 +105,17 @@ const num = (v: unknown, name: string, check: (n: number) => boolean = Number.is
   return v;
 };
 const optNum = (v: unknown, name: string, check?: (n: number) => boolean) => (v === undefined ? undefined : num(v, name, check));
+/** Ask Anthropic whether it takes this key. Only a clear "no" counts: no network doesn't stop you saving it. */
+async function keyRejected(key: string): Promise<string | undefined> {
+  try {
+    const r = await fetch("https://api.anthropic.com/v1/models?limit=1", { headers: { "x-api-key": key, "anthropic-version": "2023-06-01" }, signal: AbortSignal.timeout(8000) });
+    if (r.status === 401 || r.status === 403) return "Anthropic didn't accept that key. Check you copied all of it, and that it's still active.";
+  } catch {
+    /* offline, or slow: carry on */
+  }
+  return undefined;
+}
+
 const str = (v: unknown, name: string): string => {
   if (typeof v !== "string") throw new HttpError(400, `${name} must be text`);
   return v;
@@ -225,6 +236,19 @@ export async function startApp(opts: AppOptions): Promise<App> {
 
     if (a === "info" && is("GET", 1))
       return json(res, 200, { name: "Studio", version: VERSION, library: engine.library, platform: process.platform, apiKey: !!process.env.ANTHROPIC_API_KEY });
+    if (a === "key" && is("POST", 1)) {
+      // The user's own Anthropic API key, kept in this process's memory only (the desktop shell keeps its
+      // own encrypted copy and hands it over at launch). An empty key forgets it.
+      const key = str((await readJson(req)).key ?? "", "key").trim();
+      if (key) {
+        if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) throw new HttpError(400, "that doesn't look like an Anthropic API key (they start with sk-ant-)");
+        const bad = await keyRejected(key);
+        if (bad) throw new HttpError(400, bad);
+        process.env.ANTHROPIC_API_KEY = key;
+      } else delete process.env.ANTHROPIC_API_KEY;
+      await engine.resetAgents();
+      return json(res, 200, { apiKey: !!process.env.ANTHROPIC_API_KEY });
+    }
     if (a === "jobs" && is("GET", 1)) return json(res, 200, engine.jobs.all());
     if (a === "jobs" && b === "stop" && is("POST", 3)) return json(res, 200, { ok: engine.jobs.stop(id!) });
     if (a === "choose-files" && is("POST", 1)) return json(res, 200, { files: await chooseFiles() });

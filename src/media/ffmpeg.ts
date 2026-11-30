@@ -88,3 +88,14 @@ export function probe(file: string): Probe {
   cache.set(key, out);
   return out;
 }
+
+/** What an ffmpeg build can encode H.264 with (asked once). */
+let encoders: { x264: boolean; videotoolbox: boolean } | undefined;
+export function h264Encoders(): { x264: boolean; videotoolbox: boolean } {
+  if (!encoders) {
+    const r = spawnSync(FFMPEG, ["-hide_banner", "-encoders"], { encoding: "utf8" });
+    const text = r.status === 0 ? r.stdout : "";
+    encoders = { x264: /\blibx264\b/.test(text), videotoolbox: /\bh264_videotoolbox\b/.test(text) };
+  }
+  return encoders;
+}

@@ -120,5 +120,5 @@ export function listen(projectId: string, onEvent: (e: HostEvent) => void, onOpe
 }
 
 /** What the desktop shell offers, when there is one (src/app/desktop/preload.cjs). */
-export type Desktop = { chooseFiles(): Promise<string[]>; reveal(path: string): Promise<void>; pathFor(file: File): string };
+export type Desktop = { chooseFiles(): Promise<string[]>; reveal(path: string): Promise<void>; rememberKey(key: string): Promise<void>; pathFor(file: File): string };
 export const desktop = (window as unknown as { studioDesktop?: Desktop }).studioDesktop;

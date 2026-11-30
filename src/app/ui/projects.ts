@@ -1,6 +1,7 @@
 // The first screen: your projects, and a new one.
 import { api, type ProjectListing } from "./api.ts";
 import { ago, el, icon, timecode, toast } from "./dom.ts";
+import { loadInfo, settingsDialog, type Info } from "./settings.ts";
 
 const SHAPES = [
   { label: "Landscape 16:9", width: 1920, height: 1080 },
@@ -46,15 +47,25 @@ export function projectsScreen(): HTMLElement {
       list.replaceChildren(el("p", { class: "error" }, err instanceof Error ? err.message : String(err)));
     }
   };
+  // the editor needs an API key: say so here, where you start, rather than when a message fails
+  let info: Info | undefined;
+  const banner = el("div", { class: "banner", hidden: true });
+  const settings = () => info && settingsDialog(info, (apiKey) => ((info = { ...info!, apiKey }), showBanner()));
+  const showBanner = () => {
+    banner.hidden = !info || info.apiKey;
+    banner.replaceChildren(el("span", {}, "To use the editor chat, add your Anthropic API key. Everything else works without it."), el("button", { class: "primary small", onclick: settings }, "Add key"));
+  };
+  void loadInfo().then((i) => ((info = i), showBanner()), () => {});
   void load();
   setTimeout(() => name.focus(), 0);
   return el(
     "div",
     { class: "projects" },
-    el("header", { class: "projects-head" }, el("div", { class: "brand" }, icon("film"), "Studio")),
+    el("header", { class: "projects-head" }, el("div", { class: "brand" }, icon("film"), "Studio"), el("span", { class: "spacer" }), el("button", { class: "ghost", onclick: settings }, icon("gear"), "Settings")),
     el(
       "main",
       { class: "projects-main" },
+      banner,
       el("form", { class: "new-project", onsubmit: create }, el("h2", {}, "New project"), el("div", { class: "row" }, name, shape, el("button", { class: "primary", type: "submit" }, icon("plus"), "Create"))),
       el("h2", {}, "Projects"),
       list,

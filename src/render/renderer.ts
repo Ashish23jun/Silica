@@ -5,8 +5,10 @@
 //   const { png, warnings } = await r.frame(1.5);
 //   await r.close();
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { fileURLToPath } from "node:url";
+import { _electron, chromium, type CDPSession, type Page } from "playwright-core";
 import { probe } from "../media/ffmpeg.ts";
 import { duration, type Timeline } from "../timeline/index.ts";
 import { startServer, type Allowed, type MediaServer } from "./server.ts";
@@ -14,7 +16,11 @@ import { startServer, type Allowed, type MediaServer } from "./server.ts";
 export type RenderOptions = {
   /** Output size relative to the timeline (0.5 = half width and height). Default 1. */
   scale?: number;
-  /** A Chrome or Chromium binary. Default: $STUDIO_CHROME, else the installed Google Chrome. */
+  /**
+   * A Chrome or Chromium binary. Default: $STUDIO_CHROME, else the installed Google Chrome, else (if
+   * there's one to use, as in the packaged app) Electron's own Chromium. $STUDIO_RENDERER=electron
+   * prefers Electron; $STUDIO_ELECTRON names its binary.
+   */
   chrome?: string;
 };
 
@@ -40,12 +46,103 @@ const ARGS = [
   "--disable-renderer-backgrounding",
 ];
 
-async function launch(chrome?: string): Promise<Browser> {
-  const executablePath = chrome ?? process.env.STUDIO_CHROME;
+/** A page to draw on, and how to take its picture and shut it down. */
+type Drawing = {
+  page: Page;
+  /** a PNG of the top left `width` x `height` (CSS pixels) of the page, at the scale it was opened with */
+  shoot(width: number, height: number): Promise<Buffer>;
+  /** make the page `width` x `height` */
+  resize(width: number, height: number): Promise<void>;
+  close(): Promise<void>;
+};
+
+/** The Electron binary to draw with, when there is one: $STUDIO_ELECTRON, or the one this process is. */
+function electronBinary(): string | undefined {
+  if (process.env.STUDIO_ELECTRON) return process.env.STUDIO_ELECTRON;
+  if (process.versions.electron) return process.execPath;
+  return undefined;
+}
+
+async function launchChrome(scale: number, executablePath: string | undefined): Promise<Drawing> {
+  const browser = await chromium.launch(executablePath ? { executablePath, args: ARGS } : { channel: "chrome", args: ARGS });
   try {
-    return await chromium.launch(executablePath ? { executablePath, args: ARGS } : { channel: "chrome", args: ARGS });
+    const context = await browser.newContext({ deviceScaleFactor: scale, viewport: { width: 640, height: 360 } });
+    const page = await context.newPage();
+    return {
+      page,
+      resize: (width, height) => page.setViewportSize({ width, height }),
+      // Playwright's screenshot, not a raw Page.captureScreenshot call: the raw call was quicker, but it
+      // returned all-black images for pages with canvases on them (found by the export tests).
+      shoot: (width, height) => page.screenshot({ type: "png", clip: { x: 0, y: 0, width, height }, animations: "disabled", caret: "hide", scale: "device" }),
+      close: async () => {
+        await context.close().catch(() => {});
+        await browser.close().catch(() => {});
+      },
+    };
+  } catch (e) {
+    await browser.close().catch(() => {});
+    throw e;
+  }
+}
+
+/**
+ * Electron's Chromium, in a hidden window (src/render/electron-host.cjs). The window's own pixel density
+ * is the screen's, so the density is set on the page and the picture asked for through the DevTools
+ * protocol, which hands back what the page drew at that density.
+ */
+async function launchElectron(scale: number, binary: string): Promise<Drawing> {
+  // (the colour switch must be on the command line: set from inside the helper it comes too late, and the
+  // frames come out in the screen's colours, duller than Chrome's)
+  const host = fileURLToPath(new URL("./electron-host.cjs", import.meta.url));
+  const env = { ...process.env } as Record<string, string>;
+  env.STUDIO_DRAW_HELPER = "1"; // a packaged Electron runs its own app, whatever file it is given: this makes that app the helper
+  delete env.ELECTRON_RUN_AS_NODE; // this process may be Electron running as plain Node; the helper must be the app
+  // its own profile folder: the app (and the other drawing helpers of an export) hold the shared one's lock
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "studio-draw-"));
+  const app = await _electron.launch({ executablePath: binary, args: [...ARGS, `--user-data-dir=${profile}`, host], env }).catch((e: unknown) => {
+    fs.rmSync(profile, { recursive: true, force: true });
+    throw e;
+  });
+  try {
+    const page = await app.firstWindow();
+    const cdp: CDPSession = await page.context().newCDPSession(page);
+    return {
+      page,
+      resize: async (width, height) => {
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false });
+      },
+      shoot: async (width, height) => {
+        const { data } = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true, clip: { x: 0, y: 0, width, height, scale: 1 } });
+        return Buffer.from(data, "base64");
+      },
+      close: async () => {
+        await app.close().catch(() => {});
+        fs.rmSync(profile, { recursive: true, force: true });
+      },
+    };
+  } catch (e) {
+    await app.close().catch(() => {});
+    fs.rmSync(profile, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+async function launch(scale: number, chrome?: string): Promise<Drawing> {
+  const executablePath = chrome ?? process.env.STUDIO_CHROME;
+  const electron = electronBinary();
+  if (!executablePath && electron && process.env.STUDIO_RENDERER === "electron") return await launchElectron(scale, electron);
+  try {
+    return await launchChrome(scale, executablePath);
   } catch (e) {
     const why = (e as Error).message.split("\n")[0];
+    // no Chrome here: use Electron's, if we have it, unless a Chrome was asked for by name
+    if (!executablePath && electron) {
+      try {
+        return await launchElectron(scale, electron);
+      } catch (e2) {
+        throw new Error(`couldn't start a browser to draw frames (Chrome: ${why}; Electron: ${(e2 as Error).message.split("\n")[0]})`);
+      }
+    }
     throw new Error(`couldn't start Chrome to draw frames (${why}). Install Google Chrome, or set STUDIO_CHROME to a Chrome or Chromium binary.`);
   }
 }
@@ -86,16 +183,14 @@ export class Renderer {
   private timeline: Timeline | undefined;
   private loadWarnings: string[] = [];
 
-  private readonly browser: Browser;
-  private readonly context: BrowserContext;
+  private readonly drawing: Drawing;
   private readonly page: Page;
   private readonly server: MediaServer;
   readonly scale: number;
 
-  private constructor(browser: Browser, context: BrowserContext, page: Page, server: MediaServer, scale: number) {
-    this.browser = browser;
-    this.context = context;
-    this.page = page;
+  private constructor(drawing: Drawing, server: MediaServer, scale: number) {
+    this.drawing = drawing;
+    this.page = drawing.page;
     this.server = server;
     this.scale = scale;
   }
@@ -104,20 +199,20 @@ export class Renderer {
     const scale = opts.scale ?? 1;
     if (!(scale > 0 && scale <= 4)) throw new Error("scale must be above 0 and at most 4");
     const server = await startServer();
-    let browser: Browser | undefined;
+    let drawing: Drawing | undefined;
     try {
-      browser = await launch(opts.chrome);
-      const context = await browser.newContext({ deviceScaleFactor: scale, viewport: { width: 640, height: 360 } });
-      const page = await context.newPage();
+      drawing = await launch(scale, opts.chrome);
+      const page = drawing.page;
+      await drawing.resize(640, 360);
       const errors: string[] = [];
       page.on("pageerror", (e) => errors.push(e.message));
       await page.goto(server.url);
       await page.waitForFunction(() => (globalThis as unknown as PageApi).studio?.ready === true, undefined, { timeout: 15_000 }).catch(() => {
         throw new Error(`the compositor page didn't start${errors.length ? `: ${errors.join("; ")}` : ""}`);
       });
-      return new Renderer(browser, context, page, server, scale);
+      return new Renderer(drawing, server, scale);
     } catch (e) {
-      await browser?.close();
+      await drawing?.close();
       await server.close();
       throw e;
     }
@@ -129,7 +224,7 @@ export class Renderer {
     const urls = this.server.allow(files);
     const assets: Record<string, Asset> = {};
     for (const [id, url] of Object.entries(urls)) assets[id] = { url, ...facts.get(id) };
-    await this.page.setViewportSize({ width: timeline.width, height: timeline.height });
+    await this.drawing.resize(timeline.width, timeline.height);
     // (the timeline goes over as plain JSON; typed loosely here because its recursive type is too deep for Playwright's)
     const arg: [unknown, Record<string, Asset>] = [timeline, assets];
     await this.page.evaluate(([tl, u]) => (globalThis as unknown as PageApi).studio!.load(tl as Timeline, u), arg);
@@ -144,15 +239,7 @@ export class Renderer {
     if (!tl) throw new Error("load a timeline first");
     if (!Number.isFinite(t) || t < 0) throw new Error(`can't draw a frame at ${t}s`);
     const result = await this.page.evaluate((at) => (globalThis as unknown as PageApi).studio!.renderFrame(at), t);
-    // Playwright's screenshot, not a raw Page.captureScreenshot call: the raw call was quicker, but it
-    // returned all-black images for pages with canvases on them (found by the export tests).
-    const png = await this.page.screenshot({
-      type: "png",
-      clip: { x: 0, y: 0, width: tl.width, height: tl.height },
-      animations: "disabled",
-      caret: "hide",
-      scale: "device",
-    });
+    const png = await this.drawing.shoot(tl.width, tl.height);
     const warnings = [...this.loadWarnings, ...result.warnings];
     const end = duration(tl);
     if (t >= end && end > 0) warnings.push(`${t}s is after the end of the edit (${Number(end.toFixed(3))}s)`);
@@ -160,8 +247,7 @@ export class Renderer {
   }
 
   async close(): Promise<void> {
-    await this.context.close().catch(() => {});
-    await this.browser.close().catch(() => {});
+    await this.drawing.close();
     await this.server.close();
   }
 }

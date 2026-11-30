@@ -236,7 +236,7 @@ flowchart TB
 6. **Media:** add/probe, transcription, captions, sourcing, media cards.
 7. **Graphics:** `@studio/motion` + first ~15 templates.
 8. **App:** Electron shell, local server + SSE, timeline UI, live preview, chat. (Done: see
-   docs/APP.md. The UI is plain TypeScript and DOM, not React. Packaging comes later.)
+   docs/APP.md. The UI is plain TypeScript and DOM, not React. Packaging for a private beta is in docs/PACKAGING.md.)
 9. **(Later) Cloud:** our accounts, AI proxy, billing.
 
 Phases 1–4 prove the whole idea. Everything after is breadth and polish.

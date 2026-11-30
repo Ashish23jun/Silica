@@ -142,6 +142,14 @@ Drawing speed: a full-HD frame with video takes about 16 ms in the preview, and 
 playback draws 60 frames a second. (A browser in a hidden window slows animation to about one frame a
 second; that isn't the app.)
 
+## Settings and your own key
+
+The gear (on the project list and in the editor) opens Settings: your Anthropic API key. The editor
+runs on your account, so its cost is billed to you and nothing passes through us. The key is checked
+with Anthropic when saved, held in the engine's memory, and (desktop) kept encrypted with the Mac's
+keychain-backed `safeStorage` and handed to the engine at the next launch. The project list says so
+when there's no key; everything but the chat works without one.
+
 ## Tests
 
 `test/app.test.ts`: undo and redo over history; where added media goes (and that it lands on
@@ -154,10 +162,11 @@ timeline and the preview, drag a clip, undo with the keyboard, play.
 
 ## Not yet
 
-- Packaging the desktop app (a .app with Node, ffmpeg and Chrome inside), signing, auto-update. Today
-  it runs from the source folder with the Node, ffmpeg and Chrome on the machine.
+- Auto-update, an icon, and a Developer ID signature with notarization. The app is packaged
+  (`node scripts/package-mac.mjs`, see PACKAGING.md) with Node and Chromium inside; the ffmpeg to ship
+  is still to be chosen.
 - Waveforms on sound items; thumbnails along clips are one still repeated.
 - Editing inside nests from the timeline (they move and trim as one block).
 - Keyboard focus on timeline items (the timeline is mouse-first; every action also has a key or a
   panel field).
-- Settings in the app (model, effort, spending limit per message); the engine takes them already.
+- Settings beyond the API key (model, effort, spending limit per message); the engine takes them already.

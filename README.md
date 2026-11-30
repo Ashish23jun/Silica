@@ -47,6 +47,7 @@ npm run check          # typecheck + tests
 bin/studio --help
 bin/studio app         # the app, in your browser
 npm run desktop        # the app in its own window
+node scripts/package-mac.mjs   # dist/Studio.app for a private beta (docs/PACKAGING.md)
 ```
 
 ## Try it

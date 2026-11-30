@@ -10,7 +10,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ffmpeg, requireFfmpeg, startFfmpeg } from "../media/ffmpeg.ts";
+import { ffmpeg, h264Encoders, requireFfmpeg, startFfmpeg } from "../media/ffmpeg.ts";
 import { duration, type Timeline } from "../timeline/index.ts";
 import { mixGraph, planAudio } from "./audio.ts";
 import { Renderer } from "./renderer.ts";
@@ -25,8 +25,14 @@ export type ExportOptions = {
   /** Export only [from, to) seconds. Default: the whole edit. */
   from?: number;
   to?: number;
-  /** x264 quality, lower is better (0–51). Default 18. */
+  /** Quality, lower is better (0–51); x264's scale, and VideoToolbox is given a matching bitrate. Default 18. */
   crf?: number;
+  /**
+   * The H.264 encoder: "x264" (best quality for its size; GPL, so not in builds we ship), "videotoolbox"
+   * (Apple's, in the Mac's hardware; in every ffmpeg build for the Mac), or "auto": x264 where the
+   * ffmpeg has it, else VideoToolbox. $STUDIO_ENCODER sets the default.
+   */
+  encoder?: "auto" | "x264" | "videotoolbox";
   /** Target loudness in LUFS, or null to leave levels as mixed. Default -14. */
   loudness?: number | null;
   chrome?: string;
@@ -66,6 +72,24 @@ export function blocks(first: number, last: number, n: number): [number, number]
   return out;
 }
 
+/** The encoder arguments for one segment: the codec, and its quality or bitrate. */
+export function encoderArgs(choice: ExportOptions["encoder"], crf: number, width: number, height: number, fps: number): string[] {
+  const have = h264Encoders();
+  const want = choice ?? (process.env.STUDIO_ENCODER as ExportOptions["encoder"]) ?? "auto";
+  if (want !== "auto" && want !== "x264" && want !== "videotoolbox") throw new Error(`encoder must be auto, x264 or videotoolbox, not "${String(want)}"`);
+  const use = want === "auto" ? (have.x264 ? "x264" : "videotoolbox") : want;
+  if (use === "x264") {
+    if (!have.x264) throw new Error("this ffmpeg has no x264; use encoder \"videotoolbox\", or an ffmpeg with libx264");
+    return ["-c:v", "libx264", "-preset", "medium", "-crf", String(crf)];
+  }
+  if (!have.videotoolbox) throw new Error("this ffmpeg has no VideoToolbox encoder (it's for Macs); use encoder \"x264\"");
+  // VideoToolbox takes a bitrate, not a quality: bits per pixel per frame, 0.1 at crf 18, doubling every 6 crf
+  // steps down (as x264's rate does), so the same crf asks for about the same quality
+  const bpp = 0.1 * 2 ** ((18 - crf) / 6);
+  const rate = Math.max(1_000_000, Math.round(width * height * fps * bpp));
+  return ["-c:v", "h264_videotoolbox", "-b:v", String(rate), "-maxrate", String(Math.round(rate * 1.5)), "-bufsize", String(rate * 2), "-profile:v", "high", "-allow_sw", "1"];
+}
+
 export async function exportVideo(tl: Timeline, baseDir: string, opts: ExportOptions): Promise<ExportResult> {
   requireFfmpeg();
   const started = performance.now();
@@ -79,6 +103,7 @@ export async function exportVideo(tl: Timeline, baseDir: string, opts: ExportOpt
   const last = Math.ceil(to * fps - 1e-6);
   const frames = last - first;
   // no point in a browser per handful of frames
+  const vcodec = encoderArgs(opts.encoder, crf, Math.round(tl.width * (opts.scale ?? 1)), Math.round(tl.height * (opts.scale ?? 1)), fps);
   const workers = Math.max(1, Math.min(opts.workers ?? autoWorkers(), Math.ceil(frames / 30)));
 
   const out = path.resolve(opts.out);
@@ -99,7 +124,7 @@ export async function exportVideo(tl: Timeline, baseDir: string, opts: ExportOpt
         "-f", "image2pipe", "-framerate", String(fps), "-c:v", "png", "-i", "-",
         // even sizes for 4:2:0, and BT.709 colour, tagged so players show what Chrome drew
         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,format=yuv420p",
-        "-c:v", "libx264", "-preset", "medium", "-crf", String(crf), "-pix_fmt", "yuv420p",
+        ...vcodec, "-pix_fmt", "yuv420p",
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
         "-r", String(fps), seg.file,
       ]);

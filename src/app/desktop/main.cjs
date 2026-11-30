@@ -5,7 +5,14 @@
 // gets no Node access; the preload script offers it three things only (choose files, show a file in
 // the folder, the path of a dropped file). Closing the window stops the engine.
 "use strict";
-const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+// Started to draw frames for an export (see launchElectron in src/render/renderer.ts): a packaged Electron
+// always runs this file, so the drawing helper comes in through here, and nothing of the app starts.
+if (process.env.STUDIO_DRAW_HELPER === "1") {
+  require("../../render/electron-host.cjs");
+  return;
+}
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require("electron");
+const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const readline = require("node:readline");
@@ -17,14 +24,39 @@ let engine;
 let origin;
 let quitting = false;
 
+/** Where the app is installed: next to the source when run from it, inside the .app when packaged. */
+const packaged = app.isPackaged;
+const keyFile = () => path.join(app.getPath("userData"), "anthropic-key.bin");
+
+/** The user's saved API key, if there is one and the system can decrypt it. */
+async function savedKey() {
+  try {
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) return undefined;
+    return (await safeStorage.decryptStringAsync(fs.readFileSync(keyFile()))).result;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Start the engine and wait for the line saying where it is. */
-function startEngine() {
+async function startEngine() {
   // opened from the Finder, the PATH is bare: add the usual places for node and ffmpeg
   const PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean).join(path.delimiter);
-  const node = process.env.STUDIO_NODE || "node";
+  // packaged, the engine runs on Electron's own Node (no Node to install); from source, on the one on the machine
+  const key = await savedKey();
+  const node = process.env.STUDIO_NODE || (packaged ? process.execPath : "node");
   const args = ["--disable-warning=ExperimentalWarning", "--import", path.join(root, "src/tsx-hooks.ts"), path.join(root, "src/cli.ts"), "app", "--no-open", "--json"];
   return new Promise((resolve, reject) => {
-    engine = spawn(node, args, { cwd: root, env: { ...process.env, PATH, STUDIO_DESKTOP: "1" }, stdio: ["pipe", "pipe", "inherit"] });
+    const env = { ...process.env, PATH, STUDIO_DESKTOP: "1" };
+    if (packaged) {
+      env.ELECTRON_RUN_AS_NODE = "1";
+      // the ffmpeg we ship, and Electron's Chromium for drawing frames (no Chrome needed)
+      const bin = path.join(process.resourcesPath, "bin");
+      if (fs.existsSync(path.join(bin, "ffmpeg"))) Object.assign(env, { STUDIO_FFMPEG: path.join(bin, "ffmpeg"), STUDIO_FFPROBE: path.join(bin, "ffprobe") });
+      Object.assign(env, { STUDIO_ELECTRON: process.execPath, STUDIO_RENDERER: "electron" });
+    }
+    if (key && !env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = key;
+    engine = spawn(node, args, { cwd: root, env, stdio: ["pipe", "pipe", "inherit"] });
     engine.once("error", (e) => reject(new Error(`couldn't start the engine with ${node}: ${e.message}. Install Node 24, or set STUDIO_NODE.`)));
     engine.once("exit", (code) => {
       if (!origin) reject(new Error(`the engine stopped before it started (exit ${code})`));
@@ -143,6 +175,14 @@ ipcMain.handle("studio:choose-files", async (event) => {
     filters: [{ name: "Video, pictures and sound", extensions: MEDIA }],
   });
   return r.canceled ? [] : r.filePaths;
+});
+
+ipcMain.handle("studio:remember-key", async (event, key) => {
+  if (!fromUs(event) || typeof key !== "string") return;
+  if (!key) return fs.rmSync(keyFile(), { force: true });
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error("this Mac can't keep the key safely, so it isn't saved: you'll be asked again next time");
+  fs.mkdirSync(path.dirname(keyFile()), { recursive: true });
+  fs.writeFileSync(keyFile(), await safeStorage.encryptStringAsync(key), { mode: 0o600 });
 });
 
 ipcMain.handle("studio:reveal", (event, file) => {

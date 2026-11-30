@@ -33,7 +33,8 @@ Usage:
                                               draw frames as PNG (times: 1.5, 0:01.5 or f45);
                                               default: <project>/renders/
   studio export <project> [--out file.mp4] [--scale 0.5] [--workers N] [--from t] [--to t]
-                [--crf 18] [--loudness -14|off] [--rev N]
+                [--crf 18] [--encoder auto|x264|videotoolbox]
+                [--loudness -14|off] [--rev N]
                                               render the edit to mp4 (default: <project>/renders/r<rev>.mp4)
   studio media add <project> <file>...         add files to the timeline's media (files outside the
                                               project are copied into its media folder first)
@@ -217,6 +218,7 @@ async function run(argv: string[]): Promise<number> {
       from: { type: "string" },
       to: { type: "string" },
       crf: { type: "string" },
+      encoder: { type: "string" },
       loudness: { type: "string" },
       new: { type: "boolean", default: false },
       model: { type: "string" },
@@ -564,6 +566,7 @@ async function run(argv: string[]): Promise<number> {
         from: values.from === undefined ? undefined : parseTime(values.from, tl.fps),
         to: values.to === undefined ? undefined : parseTime(values.to, tl.fps),
         crf: int(values.crf, "crf"),
+        encoder: values.encoder as "auto" | "x264" | "videotoolbox" | undefined,
         loudness,
         onProgress: tty
           ? (done, total) => {

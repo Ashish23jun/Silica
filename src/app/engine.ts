@@ -470,6 +470,11 @@ export class ProjectHost {
     return this.send(`I approve storyboard v${board.version}. Build the edit from it, shot by shot, then check it.${notes.trim() ? `\n\n${notes.trim()}` : ""}`, "edit");
   }
 
+  /** Drop the editor's session, so the next message starts one with whatever the environment holds now (a new API key). */
+  async resetAgent(): Promise<void> {
+    if (!this.running) await this.closeAgent();
+  }
+
   private async closeAgent(): Promise<void> {
     const a = this.agent;
     this.agent = undefined;
@@ -545,6 +550,11 @@ export class Engine {
     const host = new ProjectHost(id, new Project(dir), this.makeAgent, this.jobs);
     this.hosts.set(id, host);
     return host;
+  }
+
+  /** Let every project's editor pick up a changed API key (a message in progress keeps the one it started with). */
+  async resetAgents(): Promise<void> {
+    await Promise.all([...this.hosts.values()].map((h) => h.resetAgent()));
   }
 
   async close(): Promise<void> {

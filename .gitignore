@@ -1,0 +1,18 @@
+# dependencies (npm install brings them back)
+node_modules/
+
+# left behind by runs
+*.log
+*.tmp
+.studio-export-*/
+.cache/
+renders/
+
+# machine and editor files
+.DS_Store
+.vscode/
+.idea/
+
+# secrets never go in the repository
+.env
+.env.*

@@ -1,0 +1,4 @@
+#!/bin/sh
+# studio: run the engine CLI on Node 24+ (TypeScript runs directly, no build step)
+here="$(cd "$(dirname "$0")/.." && pwd)"
+exec node --disable-warning=ExperimentalWarning --import "$here/src/tsx-hooks.ts" "$here/src/cli.ts" "$@"
